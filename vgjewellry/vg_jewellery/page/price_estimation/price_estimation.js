@@ -552,8 +552,327 @@ render_label_details(data) {
 
 }
 
-
+// Print popup: pick printer and copies. Falls back to the browser if there is no printer or it fails.
 print_estimate(data) {
+    const esc = (v) => frappe.utils.escape_html(String(v ?? ""));
+    const label_no = data.label_no || data.DLabelNo;
+    let printer_list = [];
+
+    const d = new frappe.ui.Dialog({
+        title: __("Print Estimate"),
+        indicator: "green",
+        fields: [
+            { fieldtype: "HTML", fieldname: "summary" },
+            {
+                fieldname: "printer", label: __("Printer"), fieldtype: "Select", options: [],
+                description: __("Checking printers..."),
+                change: () => {
+                    const sel = printer_list.find((x) => x.name === d.get_value("printer"));
+                    if (sel) d.set_value("copies", String(sel.copies || 1));
+                }
+            },
+            { fieldname: "copies", label: __("Copies"), fieldtype: "Select", options: ["1", "2", "3", "4", "5"], default: "1" }
+        ],
+        primary_action_label: __("Print"),
+        primary_action: (a) => {
+            const copies = cint(a.copies) || 1;
+            if (!a.printer) {
+                d.hide();
+                return this.browser_print_estimate(data, copies);
+            }
+            frappe.call({
+                method: "vgjewellry.vg_jewellery.page.price_estimation.price_estimation.print_estimate",
+                args: { label_no: label_no, printer: a.printer, copies: copies },
+                freeze: true,
+                freeze_message: __("Printing...")
+            }).then(() => {
+                d.hide();
+                frappe.msgprint({
+                    title: __("Printing done"), indicator: "green",
+                    message: __("Label {0}: {1} estimate(s) printed on {2}.", [esc(label_no), copies, esc(a.printer)])
+                });
+            }).catch(() => frappe.confirm(
+                __("Could not print on this printer. Print through the browser instead?"),
+                () => { d.hide(); this.browser_print_estimate(data, copies); }
+            ));
+        },
+        secondary_action_label: __("Done"),
+        secondary_action: () => d.hide()
+    });
+
+    d.get_field("summary").$wrapper.html(`
+        <div style="text-align:center">
+            <div class="text-muted">${__("Estimate for label")}</div>
+            <div style="font-size:28px;font-weight:700">${esc(label_no)}</div>
+            <div style="font-size:22px">${__("Total")}: ${Number(data.Total || 0).toFixed(2)}</div>
+        </div>
+    `);
+    d.show();
+
+    const no_printer = (message) => {
+        const f = d.get_field("printer");
+        f.df.options = [];
+        f.df.description = message;
+        f.refresh();
+    };
+
+    // Same printer list that Client Visit uses
+    frappe.call({ method: "pms.client_visit.get_printers", args: { name: "" } }).then((r) => {
+        const { printers = [], default: def } = r.message || {};
+        if (!printers.length) return no_printer(__("No printer set up. The browser will print instead."));
+
+        printer_list = printers;
+        const f = d.get_field("printer");
+        f.df.options = printers.map((p) => ({
+            label: `${p.online ? "\u25CF" : "\u25CB"} ${p.name}${p.ip ? " (" + p.ip + ")" : ""} - ${p.online ? __("online") : __("offline")}`,
+            value: p.name
+        }));
+        f.df.description = printers.some((p) => p.online) ? "" : __("No printer is online. Switch it on, or print through the browser.");
+        f.refresh();
+
+        const first = printers.find((p) => p.name === def && p.online)
+            || printers.find((p) => p.online)
+            || printers.find((p) => p.name === def)
+            || printers[0];
+        d.set_value("printer", first.name);
+        d.set_value("copies", String(first.copies || 1));
+    }).catch(() => no_printer(__("Could not load printers. The browser will print instead.")));
+}
+
+
+estimate_html(data, copies) {
+    const v = (value) => frappe.utils.escape_html(String(value ?? ""));
+    const n = (value) => Number(value || 0).toFixed(2);
+    const weight = (value) => Number(value || 0).toFixed(3);
+    const formatted_date = frappe.datetime.str_to_user(frappe.datetime.now_date());
+
+    const one_copy = (copy_no) => `
+        <div class="copy">
+        <div class="heading">Estimate</div>
+
+        <div class="row challan">
+            <span>CHALLAN NO. ${v(data.challan_no || "-")}</span>
+            <span>COPY${copy_no}</span>
+        </div>
+
+        <div class="row">
+            <span>Name ${v(data.customer_name || "GENERAL CUSTOMER")}</span>
+            <span>Code&nbsp;&nbsp; ${v(data.code || "820")}</span>
+        </div>
+
+        <div class="row">
+            <span>Dt&nbsp;&nbsp;&nbsp; ${formatted_date}</span>
+            <span>Rate&nbsp;&nbsp;&nbsp; ${n(data.MetalRate)}</span>
+        </div>
+
+        <div class="separator"></div>
+
+        <div class="row weight-row">
+            <span>${v(data.DLabelNo || "-")}</span>
+            <span>G.Weight</span>
+            <span>${weight(data.GrossWt)}gms</span>
+        </div>
+
+        <div class="row weight-row">
+            <span>N.Weight</span>
+            <span>${weight(data.NetWt)}gms</span>
+            <span>${v(data.Pcs)}</span>
+            <span>${n(data.MetalAmt)}</span>
+        </div>
+
+        <div class="row weight-row">
+            <span>L.C.</span>
+            <span>${v(data.LabourPer )} %</span>
+            <span>${n(data.LabourAmount)}</span>
+        </div>
+
+        <div class="amount-section">
+
+            <div class="amount-row">
+                <span class="amount-label">Discount</span>
+                <span class="amount-value">${n(data.discount)}</span>
+            </div>
+
+            <div class="amount-row amount-line">
+                <span class="amount-label">Amount</span>
+                <span class="amount-value">${n(data.NetAmt)}</span>
+            </div>
+
+            <div class="amount-row amount-line">
+                <span class="amount-label">Approx GST</span>
+                <span class="amount-value">${n(data.Gst)}</span>
+            </div>
+
+        </div>
+
+        <div class="total-row">
+            <span>TOTAL</span>
+            <span>${n(data.Total)}</span>
+        </div>
+
+        <div class="split-row">
+            <span>Split Wt.</span>
+            <span>Split Pcs.</span>
+        </div>
+        </div>
+    `;
+
+    const pages = Array.from({ length: copies }, (_, i) => one_copy(i + 1)).join("");
+
+    return `<!DOCTYPE html>
+    <html>
+    <head>
+    <meta charset="utf-8">
+    <title>Estimate</title>
+    <style>
+
+        @page {
+            size: 80mm auto;
+            margin: 0;
+        }
+
+        * {
+            box-sizing: border-box;
+        }
+
+        body {
+            width: 76mm;
+            margin: 0 auto;
+            padding: 5mm 2mm 3mm;
+            font-family: Arial, sans-serif;
+            font-size: 14px;
+            color: #000;
+        }
+
+        .heading {
+            text-align: center;
+            font-size: 25px;
+            font-weight: bold;
+            text-decoration: underline;
+            margin-bottom: 14px;
+        }
+
+        .row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            width: 100%;
+            min-height: 25px;
+            white-space: nowrap;
+        }
+
+        .challan {
+            font-size: 15px;
+            font-weight: bold;
+        }
+
+        .separator {
+            border-top: 2px solid #000;
+            margin: 5px 0;
+        }
+
+        .weight-row {
+            font-size: 14px;
+            min-height: 40px;
+        }
+
+        .weight-label {
+            width: 40%;
+        }
+
+        .weight-value {
+            width: 30%;
+            text-align: right;
+        }
+
+        .weight-amount {
+            width: 30%;
+            text-align: right;
+        }
+
+        .labour-row {
+            margin-top: 0;
+        }
+
+        .amount-section {
+            margin-top: 32px;
+            padding-left: 34%;
+        }
+
+        .amount-row {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            height: 28px;
+            font-size: 15px;
+            white-space: nowrap;
+        }
+
+        .amount-label {
+            font-weight: bold;
+        }
+
+        .amount-value {
+            text-align: right;
+            min-width: 100px;
+        }
+
+        .amount-line {
+            border-top: 2px solid #000;
+        }
+
+        .total-row {
+            border-top: 2px solid #000;
+            border-bottom: 2px solid #000;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            height: 37px;
+            font-size: 17px;
+            font-weight: bold;
+            padding: 0 2px;
+            margin-top: 5px;
+        }
+
+        .split-row {
+            display: flex;
+            justify-content: space-between;
+            font-size: 16px;
+            font-weight: bold;
+            padding: 8px 5px 5px;
+            border-bottom: 2px dotted #000;
+        }
+
+        @media print {
+            body {
+                width: 76mm;
+                margin: 0;
+            }
+        }
+
+        .copy + .copy { break-before: page; page-break-before: always; }
+    </style>
+    </head>
+    <body>${pages}</body>
+    </html>`;
+}
+
+
+browser_print_estimate(data, copies) {
+    const frame = document.createElement("iframe");
+    frame.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0";
+    document.body.appendChild(frame);
+    frame.contentDocument.open();
+    frame.contentDocument.write(this.estimate_html(data, copies));
+    frame.contentDocument.close();
+    setTimeout(() => {
+        frame.contentWindow.focus();
+        frame.contentWindow.print();
+        setTimeout(() => frame.remove(), 2000);
+    }, 250);
+}
+
+print_estimate1(data) {
 
     const win = window.open("", "_blank", "width=400,height=700");
 
