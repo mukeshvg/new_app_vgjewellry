@@ -147,4 +147,33 @@ def get_label_details(label_no):
     
     return result
 
+@frappe.whitelist(methods=["POST"])
+def print_estimate(label_no, printer, copies=1):
+    copies = min(max(cint(copies), 1), 5)
+
+    # Prices are read again on the server, not taken from the browser
+    data = get_label_details(label_no)
+    if isinstance(data, (list, tuple)):
+        data = data[0] if data else None
+    if not data:
+        frappe.throw("No details found for label {0}".format(frappe.utils.escape_html(cstr(label_no))))
+
+    # Same printer list as Client Visit, so only configured printers can be used
+    result = frappe.get_attr("pms.client_visit.get_printers")(name="") or {}
+    selected = next((p for p in result.get("printers", []) if p.get("name") == printer), None)
+    if not selected or not selected.get("ip"):
+        frappe.throw("This printer is not set up with an IP address.")
+
+    payload = b"".join(_estimate_bytes(data, i + 1) for i in range(copies))
+    try:
+        with socket.create_connection((selected["ip"], PRINTER_PORT), timeout=5) as conn:
+            conn.sendall(payload)
+    except OSError:
+        frappe.log_error(title="Estimate printing failed")
+        frappe.throw("Printer is not reachable.")
+
+    return {"printed": copies}
+
+    
+
 
