@@ -575,7 +575,7 @@ print_estimate(data) {
         ],
         primary_action_label: __("Print"),
         primary_action: (a) => {
-            const copies = cint(a.copies) || 1;
+            const copies = int(a.copies) || 1;
             if (!a.printer) {
                 d.hide();
                 return this.browser_print_estimate(data, copies);
