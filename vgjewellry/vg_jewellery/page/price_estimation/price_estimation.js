@@ -555,7 +555,8 @@ render_label_details(data) {
 // Print popup: pick printer and copies. Falls back to the browser if there is no printer or it fails.
 print_estimate(data) {
     const esc = (v) => frappe.utils.escape_html(String(v ?? ""));
-    const label_no = data.label_no || data.DLabelNo;
+    //const label_no = data.label_no || data.DLabelNo;
+    const label_no = data.LabelNo || data.label_no || data.DLabelNo;
     let printer_list = [];
 
     const d = new frappe.ui.Dialog({
