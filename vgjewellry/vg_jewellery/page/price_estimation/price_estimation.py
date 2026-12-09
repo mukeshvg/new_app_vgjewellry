@@ -2,6 +2,7 @@ import frappe
 import os
 import re
 import time
+import socket
 
 import pyodbc
 from frappe.utils import flt, nowdate, cint, cstr
@@ -24,7 +25,89 @@ FROM (
 WHERE r.rn = 1
 """
 
+PRINTER_PORT = 9100   # raw ESC/POS port
+PRINTER_COLS = 42     # use 48 if your printer fits more per line
 
+_ESC_INIT = b"\x1b@"
+_ESC_BOLD_ON = b"\x1bE\x01"
+_ESC_BOLD_OFF = b"\x1bE\x00"
+_ESC_CENTER = b"\x1ba\x01"
+_ESC_LEFT = b"\x1ba\x00"
+_ESC_DBL_ON = b"\x1d!\x11"
+_ESC_DBL_OFF = b"\x1d!\x00"
+_ESC_CUT = b"\n\n\n\x1dV\x42\x00"
+
+def _estimate_bytes(data, copy_no=1):
+    W = PRINTER_COLS
+
+    def txt(v):
+        return cstr(v if v is not None else "").strip()
+
+    def n2(v):
+        return "{:.2f}".format(flt(v))
+
+    def n3(v):
+        return "{:.3f}".format(flt(v))
+
+    def lr(left, right):
+        left, right = txt(left), txt(right)
+        gap = W - len(left) - len(right)
+        if gap < 1:
+            left = left[: max(W - len(right) - 1, 0)]
+            gap = 1
+        return left + " " * gap + right + "\n"
+
+    def three(a, b, c):
+        a, b, c = txt(a), txt(b), txt(c)
+        w1 = W // 3
+        w3 = W // 3
+        w2 = W - w1 - w3
+        return a[:w1].ljust(w1) + b[:w2].center(w2) + c[:w3].rjust(w3) + "\n"
+
+    rule = "-" * W + "\n"
+    out = bytearray(_ESC_INIT)
+
+    def put(s):
+        out.extend(s.encode("cp437", errors="replace"))
+
+    out += _ESC_CENTER + _ESC_BOLD_ON + _ESC_DBL_ON
+    put("Estimate\n")
+    out += _ESC_DBL_OFF + _ESC_BOLD_OFF + _ESC_LEFT
+    put("\n")
+
+    out += _ESC_BOLD_ON
+    put(lr("CHALLAN NO. " + (txt(data.get("challan_no")) or "-"), "COPY" + str(copy_no)))
+    out += _ESC_BOLD_OFF
+    put(lr("Name " + (txt(data.get("customer_name")) or "GENERAL CUSTOMER"),
+           "Code " + (txt(data.get("code")) or "820")))
+    put(lr("Dt " + frappe.utils.formatdate(nowdate(), "dd-mm-yyyy"),
+           "Rate " + n2(data.get("MetalRate"))))
+    put(rule)
+
+    label = txt(data.get("DLabelNo")) or txt(data.get("LabelNo")).replace(" ", "") or "-"
+    put(three(label, "G.Weight", n3(data.get("GrossWt")) + "gms"))
+    put(three("N.Weight " + n3(data.get("NetWt")) + "gms", txt(data.get("Pcs")), n2(data.get("MetalAmt"))))
+    put(three("L.C.", txt(data.get("LabourPer")) + " %", n2(data.get("LabourAmount"))))
+    put("\n")
+
+    put(lr("Discount", n2(data.get("discount"))))
+    put(rule)
+    put(lr("Amount", n2(data.get("NetAmt"))))
+    put(rule)
+    put(lr("Approx GST", n2(data.get("Gst"))))
+    put(rule)
+
+    out += _ESC_BOLD_ON
+    put(lr("TOTAL", n2(data.get("Total"))))
+    out += _ESC_BOLD_OFF
+    put(rule)
+    out += _ESC_BOLD_ON
+    put(lr("Split Wt.", "Split Pcs."))
+    out += _ESC_BOLD_OFF
+    put("." * W + "\n")
+
+    out += _ESC_CUT
+    return bytes(out)
 def connect():
     value = os.getenv("sjodbc")
     if not value:
