@@ -231,8 +231,56 @@ def get_label_details(label_no):
     
     return result
 
+def _printer_host_port(raw):
+    """Clean whatever is stored in the printer's ip field into (host, port)."""
+    s = str(raw or "").strip()
+    s = re.sub(r"^[a-zA-Z]+://", "", s)        # drop tcp:// http:// etc
+    s = s.split("/")[0].strip()                # drop any path
+    host, port = s, PRINTER_PORT
+    m = re.match(r"^\[(.+)\](?::(\d+))?$", s)  # [ipv6]:port
+    if m:
+        host, port = m.group(1), int(m.group(2) or PRINTER_PORT)
+    elif s.count(":") == 1:                    # host:port
+        h, p = s.split(":")
+        host, port = h.strip(), (int(p) if p.strip().isdigit() else PRINTER_PORT)
+    return host.strip(), port
+
+
 @frappe.whitelist(methods=["POST"])
 def print_estimate(label_no, printer, copies=1):
+    copies = min(max(cint(copies), 1), 5)
+
+    # Prices are read again on the server, not taken from the browser
+    data = get_label_details(label_no)
+    if isinstance(data, (list, tuple)):
+        data = data[0] if data else None
+    if not data:
+        frappe.throw("No details found for label {0}".format(frappe.utils.escape_html(cstr(label_no))))
+
+    # Same printer list as Client Visit, so only configured printers can be used
+    result = frappe.get_attr("pms.client_visit.get_printers")(name="") or {}
+    selected = next((p for p in result.get("printers", []) if p.get("name") == printer), None)
+    if not selected or not cstr(selected.get("ip")).strip():
+        frappe.throw("This printer is not set up with an IP address.")
+
+    host, port = _printer_host_port(selected.get("ip"))
+    payload = b"".join(_estimate_bytes(data, i + 1) for i in range(copies))
+    try:
+        with socket.create_connection((host, port), timeout=5) as conn:
+            conn.sendall(payload)
+    except OSError as e:
+        frappe.log_error(
+            title="Estimate printing failed",
+            message="printer={0!r} raw_ip={1!r} -> {2}:{3} error={4!r}".format(
+                printer, selected.get("ip"), host, port, e),
+        )
+        frappe.throw("Printer is not reachable at {0}:{1} ({2}).".format(
+            frappe.utils.escape_html(host), port, frappe.utils.escape_html(str(e))))
+
+    return {"printed": copies}
+
+@frappe.whitelist(methods=["POST"])
+def print_estimate123(label_no, printer, copies=1):
     copies = min(max(cint(copies), 1), 5)
 
     # Prices are read again on the server, not taken from the browser
