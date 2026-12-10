@@ -9,6 +9,18 @@ frappe.pages['quotation-import-new'].on_page_load = function(wrapper) {
 		window.open('/api/method/vgjewellry.vg_jewellery.page.quotation_import_new.quotation_import_new.download_sample');
 	});
 
+	page.add_inner_button(__('Get Corrected File'), function () {
+    new frappe.ui.FileUploader({
+        allow_multiple: false,
+        restrictions: { allowed_file_types: ['.xlsx'] },
+        on_success(file) {
+            window.location.href =
+                '/api/method/vgjewellry.vg_jewellery.page.quotation_import_new.corrected_file.get_corrected_file'
+                + '?file_url=' + encodeURIComponent(file.file_url);
+        }
+    });
+});
+
 	let html = `
 	<div class="mt-4">
 	    <input type="file" id="quotation_file" accept=".xlsx"/>
